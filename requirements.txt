@@ -1,0 +1,11 @@
+# Core GPT-OSS Pro Mode dependencies
+groq>=0.31.0
+python-dotenv>=1.0.0
+rich>=13.0.0
+
+# Agno dependencies (optional - for full playground experience)
+# Uncomment these lines to install agno
+# agno>=0.1.0
+
+# Additional useful dependencies for development
+typing-extensions>=4.0.0
