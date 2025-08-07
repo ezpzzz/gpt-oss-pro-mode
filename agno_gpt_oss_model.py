@@ -5,6 +5,8 @@ Integrates the gpt-oss-pro-mode functionality with Agno agents
 import os
 import json
 import asyncio
+import logging
+from datetime import datetime
 from typing import Dict, Any, List, Optional, Iterator, AsyncGenerator, Union, Type
 
 try:
@@ -60,6 +62,14 @@ except ImportError:
 
 from pro_mode import pro_mode
 
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    datefmt='%H:%M:%S'
+)
+logger = logging.getLogger('GPTOSSProMode')
+
 class GPTOSSProMode(Model):
     """Custom Agno model that uses GPT-OSS Pro Mode for enhanced responses"""
     
@@ -98,6 +108,13 @@ class GPTOSSProMode(Model):
         """
         # Convert messages to a single prompt
         prompt = self._messages_to_prompt(messages)
+        prompt_preview = prompt[:100] + "..." if len(prompt) > 100 else prompt
+        
+        logger.info(f"🚀 Starting GPT-OSS Pro Mode generation")
+        logger.info(f"📝 Prompt: {prompt_preview}")
+        logger.info(f"🔄 Generating {self.number_of_candidates} candidate responses...")
+        
+        start_time = datetime.now()
         
         # Use pro_mode to generate enhanced response
         result = pro_mode(
@@ -105,6 +122,20 @@ class GPTOSSProMode(Model):
             n_runs=self.number_of_candidates,
             groq_api_key=self.groq_api_key
         )
+        
+        end_time = datetime.now()
+        duration = (end_time - start_time).total_seconds()
+        
+        # Log detailed results
+        if "candidates" in result:
+            logger.info(f"✅ Generated {len(result['candidates'])} candidates in {duration:.2f}s")
+            for i, candidate in enumerate(result['candidates'], 1):
+                preview = candidate[:80] + "..." if len(candidate) > 80 else candidate
+                logger.info(f"   Candidate {i}: {preview}")
+        
+        final_preview = result['final'][:100] + "..." if len(result['final']) > 100 else result['final']
+        logger.info(f"🎯 Final synthesized response: {final_preview}")
+        logger.info(f"⚡ Total processing time: {duration:.2f}s")
         
         return ModelResponse(
             content=result["final"],
