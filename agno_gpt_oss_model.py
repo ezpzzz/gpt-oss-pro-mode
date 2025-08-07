@@ -4,12 +4,13 @@ Integrates the gpt-oss-pro-mode functionality with Agno agents
 """
 import os
 import json
-from typing import Dict, Any, List, Optional, Iterator
+import asyncio
+from typing import Dict, Any, List, Optional, Iterator, AsyncGenerator, Union, Type
 
 try:
     from agno.models.base import Model
     from agno.types.message import Message
-    from agno.models.response import ModelResponse
+    from agno.models.response import ModelResponse, ModelResponseEvent
     AGNO_AVAILABLE = True
     print("✅ Agno model classes imported successfully")
 except ImportError:
@@ -21,15 +22,39 @@ except ImportError:
         def __init__(self, *args, **kwargs):
             for key, value in kwargs.items():
                 setattr(self, key, value)
+        
+        def response(self, messages, **kwargs):
+            # Mock implementation - just call invoke
+            return self.invoke(messages)
     
     class Message:
         def __init__(self, role: str, content: str):
             self.role = role
             self.content = content
     
+    class ModelResponseEventValue:
+        def __init__(self, value):
+            self.value = value
+    
+    class ModelResponseEvent:
+        assistant_response = ModelResponseEventValue("AssistantResponse")
+    
     class ModelResponse:
         def __init__(self, content: str = "", **kwargs):
+            from time import time
             self.content = content
+            self.event = kwargs.get('event', ModelResponseEvent.assistant_response)
+            self.tool_executions = kwargs.get('tool_executions', None)
+            self.tool_calls = kwargs.get('tool_calls', [])
+            self.role = kwargs.get('role', 'assistant')
+            self.thinking = kwargs.get('thinking', None)
+            self.redacted_thinking = kwargs.get('redacted_thinking', None)
+            self.reasoning_content = kwargs.get('reasoning_content', None)
+            self.citations = kwargs.get('citations', None)
+            self.audio = kwargs.get('audio', None)
+            self.image = kwargs.get('image', None)
+            self.extra = kwargs.get('extra', None)
+            self.created_at = kwargs.get('created_at', int(time()))
             for key, value in kwargs.items():
                 setattr(self, key, value)
 
@@ -45,6 +70,10 @@ class GPTOSSProMode(Model):
         self.id = "gpt-oss-pro-mode"
         self.name = "GPT-OSS Pro Mode"
         self.provider = "Groq"
+        
+        # Base class attributes
+        self.assistant_message_role = "assistant"
+        self.tool_message_role = "tool"
         
         # Pro mode specific settings
         self.number_of_candidates = number_of_candidates
@@ -79,9 +108,8 @@ class GPTOSSProMode(Model):
         
         return ModelResponse(
             content=result["final"],
-            model=self.id,
-            usage={"candidates_generated": self.number_of_candidates},
-            metadata={"candidates": result["candidates"]}
+            event=ModelResponseEvent.assistant_response.value,
+            role="assistant"
         )
     
     def invoke_simple(self, messages: List[Message]) -> str:
@@ -100,32 +128,36 @@ class GPTOSSProMode(Model):
         # Get the full response first
         response = self.invoke(messages)
         
+        # Get the content from the ModelResponse
+        content = response.content if hasattr(response, 'content') else str(response)
+        
         # Simulate streaming by yielding words
-        words = response.split()
+        words = content.split()
         for word in words:
             yield word + " "
 
-    def response(self, messages: List[Message]) -> Dict[str, Any]:
+    def response(
+        self,
+        messages: List[Message],
+        response_format: Optional[Union[Dict, Type]] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        functions: Optional[Dict[str, Any]] = None,
+        tool_choice: Optional[Union[str, Dict[str, Any]]] = None,
+        tool_call_limit: Optional[int] = None,
+    ) -> ModelResponse:
         """
-        Generate a structured response with metadata
+        Generate a response from the model.
+        This method is required by Agno's base Model class.
         """
-        prompt = self._messages_to_prompt(messages)
-        result = pro_mode(
-            prompt=prompt,
-            n_runs=self.number_of_candidates,
-            groq_api_key=self.groq_api_key
+        # Use the base class implementation which will call our invoke method
+        return super().response(
+            messages=messages,
+            response_format=response_format,
+            tools=tools,
+            functions=functions,
+            tool_choice=tool_choice,
+            tool_call_limit=tool_call_limit,
         )
-        
-        return {
-            "content": result["final"],
-            "candidates": result["candidates"],
-            "metadata": {
-                "model": self.id,
-                "provider": self.provider,
-                "number_of_candidates": self.number_of_candidates,
-                "total_tokens": len(result["final"].split()) * self.number_of_candidates  # Rough estimate
-            }
-        }
 
     def _messages_to_prompt(self, messages: List[Message]) -> str:
         """
@@ -159,6 +191,106 @@ class GPTOSSProMode(Model):
             "number_of_candidates": self.number_of_candidates,
             "groq_api_key": "***" if self.groq_api_key else None
         }
+
+    def get_instructions_for_model(self, instructions: Optional[List[str]] = None) -> Optional[str]:
+        """
+        Get instructions formatted for the model
+        Required by Agno's agent system
+        """
+        if not instructions:
+            return None
+        
+        if isinstance(instructions, list):
+            return "\n".join(instructions)
+        return str(instructions)
+
+    def get_system_message_for_model(self, system_message: Optional[str] = None) -> Optional[str]:
+        """
+        Get system message formatted for the model
+        Required by Agno's agent system
+        """
+        if not system_message:
+            return None
+        return str(system_message)
+
+
+    async def ainvoke(self, messages: List[Message]) -> ModelResponse:
+        """
+        Asynchronous invoke method
+        Required by Agno's Model base class
+        """
+        # For now, use synchronous method (could be improved with actual async implementation)
+        return self.invoke(messages)
+
+    async def ainvoke_stream(self, messages: List[Message]) -> AsyncGenerator[str, None]:
+        """
+        Asynchronous streaming invoke method
+        Required by Agno's Model base class
+        """
+        # Get the full response first (pro_mode doesn't support streaming)
+        response = await self.ainvoke(messages)
+        content = response.content if hasattr(response, 'content') else str(response)
+        
+        # Simulate streaming by yielding words
+        words = content.split()
+        for word in words:
+            await asyncio.sleep(0.01)  # Small delay to simulate streaming
+            yield word + " "
+
+    async def aresponse_stream(self, messages: List[Message], **kwargs):
+        """
+        Async streaming response method
+        Required by Agno's Model base class for streaming
+        """
+        # Get the full response first
+        response = await self.ainvoke(messages)
+        
+        # Since GPT-OSS Pro Mode doesn't naturally support streaming,
+        # yield the complete response as a single chunk
+        yield response
+
+    def parse_provider_response(self, response: Any, **kwargs) -> ModelResponse:
+        """
+        Parse the raw response from the model provider into a ModelResponse
+        Required by Agno's Model base class
+        """
+        if isinstance(response, ModelResponse):
+            return response
+        
+        # If response is a string, wrap it in ModelResponse
+        if isinstance(response, str):
+            return ModelResponse(
+                content=response,
+                event=ModelResponseEvent.assistant_response.value,
+                role="assistant"
+            )
+        
+        # If response is a dict (from pro_mode), extract content
+        if isinstance(response, dict):
+            return ModelResponse(
+                content=response.get("final", str(response)),
+                event=ModelResponseEvent.assistant_response.value,
+                role="assistant"
+            )
+        
+        # Fallback: convert to string
+        return ModelResponse(
+            content=str(response), 
+            event=ModelResponseEvent.assistant_response.value,
+            role="assistant"
+        )
+
+    def parse_provider_response_delta(self, response: Any) -> ModelResponse:
+        """
+        Parse the streaming response from the model provider into ModelResponse objects
+        Required by Agno's Model base class
+        """
+        # Create ModelResponse with proper event type for streaming
+        return ModelResponse(
+            content=str(response),
+            event=ModelResponseEvent.assistant_response.value,
+            role="assistant"
+        )
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "GPTOSSProMode":
